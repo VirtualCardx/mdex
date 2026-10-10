@@ -9,6 +9,7 @@
 import { useEffect, useRef } from "react";
 import { EditorView, keymap, highlightActiveLine, highlightActiveLineGutter } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { search, searchKeymap } from "@codemirror/search";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
@@ -60,6 +61,94 @@ const editorTheme = EditorView.theme({
   ".cm-selectionMatch": {
     backgroundColor: "color-mix(in srgb, var(--accent) 18%, transparent)",
   },
+  // Search / replace panel (Ctrl+F), matched to the app theme. The panel
+  // element carries both "cm-panel" and "cm-search" classes, and its close
+  // button has no class at all — hence the [name=close] selector.
+  ".cm-panels": {
+    backgroundColor: "var(--bg-raised)",
+    color: "var(--fg)",
+    borderBottom: "1px solid var(--border)",
+  },
+  ".cm-panel.cm-search": {
+    position: "relative",
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: "6px 8px",
+    padding: "10px 44px 10px 14px",
+    fontSize: "12.5px",
+    fontFamily: "var(--font-ui)",
+  },
+  // Flex layout handles the wrapping; the hard <br> would break alignment.
+  ".cm-panel.cm-search br": {
+    display: "none",
+  },
+  ".cm-panel.cm-search input.cm-textfield": {
+    backgroundColor: "var(--bg)",
+    color: "var(--fg)",
+    border: "1px solid var(--border)",
+    borderRadius: "6px",
+    height: "28px",
+    width: "230px",
+    padding: "0 8px",
+    fontFamily: "var(--font-mono)",
+    fontSize: "12.5px",
+  },
+  ".cm-panel.cm-search input.cm-textfield:focus": {
+    outline: "none",
+    borderColor: "var(--accent)",
+  },
+  ".cm-panel.cm-search input.cm-textfield::placeholder": {
+    color: "var(--muted)",
+  },
+  ".cm-panel.cm-search button.cm-button": {
+    backgroundColor: "var(--bg-raised)",
+    color: "var(--fg)",
+    border: "1px solid var(--border)",
+    borderRadius: "6px",
+    height: "28px",
+    padding: "0 12px",
+    fontFamily: "var(--font-ui)",
+    fontSize: "12.5px",
+    cursor: "pointer",
+  },
+  ".cm-panel.cm-search button.cm-button:hover": {
+    backgroundColor: "var(--accent-soft)",
+    borderColor: "var(--accent)",
+  },
+  ".cm-panel.cm-search label": {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "4px",
+    color: "var(--fg-soft)",
+    fontSize: "12.5px",
+    cursor: "pointer",
+    userSelect: "none",
+  },
+  ".cm-panel.cm-search input[type=checkbox]": {
+    accentColor: "var(--accent)",
+    margin: "0",
+  },
+  ".cm-panel.cm-search button[name=close]": {
+    position: "absolute",
+    top: "8px",
+    right: "10px",
+    width: "24px",
+    height: "24px",
+    padding: "0",
+    border: "none",
+    borderRadius: "6px",
+    backgroundColor: "transparent",
+    color: "var(--muted)",
+    fontSize: "16px",
+    lineHeight: "24px",
+    textAlign: "center",
+    cursor: "pointer",
+  },
+  ".cm-panel.cm-search button[name=close]:hover": {
+    backgroundColor: "var(--accent-soft)",
+    color: "var(--fg)",
+  },
 });
 
 const markdownHighlight = HighlightStyle.define([
@@ -98,7 +187,8 @@ export default function Editor(props: EditorProps) {
       parent: hostRef.current,
       extensions: [
         history(),
-        keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+        search({ top: true }),
+        keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
         markdown({ base: markdownLanguage, codeLanguages: languages }),
         EditorView.lineWrapping,
         editorTheme,

@@ -14,6 +14,7 @@ export type ToolbarAction =
   | "exportHtml"
   | "image"
   | "fileAssoc"
+  | "format"
   | "bold"
   | "italic"
   | "strike"
@@ -61,6 +62,7 @@ const IO_BUTTONS: ButtonSpec[] = [
 ];
 
 const FORMAT_BUTTONS: ButtonSpec[] = [
+  { id: "format", label: "✨ Format", title: "Format the whole document (Ctrl+Shift+F)" },
   { id: "bold", label: "B", title: "Bold (**text**)", className: "tb-bold" },
   { id: "italic", label: "I", title: "Italic (*text*)", className: "tb-italic" },
   { id: "strike", label: "S", title: "Strikethrough (~~text~~)", className: "tb-strike" },

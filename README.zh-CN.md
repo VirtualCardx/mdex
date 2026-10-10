@@ -47,6 +47,10 @@ my-document.mdex
   webview（从不解包到磁盘）。
 - **Markdown 增强**：GFM 表格与任务列表、围栏代码块语法高亮
   （highlight.js）、KaTeX 数学公式、URL 自动链接。
+- **格式化**：基于 Prettier 的一键文档格式化（Ctrl+Shift+F 或 ✨ Format
+  按钮）——规范标题空格、列表符号、空行等；Ctrl+Z 可撤销整次格式化。
+- **查找与替换**：源码编辑器内查找，支持正则、大小写与全词匹配开关，并从
+  搜索面板执行替换 / 全部替换（Ctrl+F，F3 / Shift+F3 逐个切换匹配）。
 - **图片工作流**：从剪贴板粘贴、拖放图片文件或使用工具栏插入——统一存储
   为归档资源。普通 `.md` 文件的外部图片保持在原处：相对引用（如
   `images/foo.png`）从文件所在目录加载，不会被复制或移动。
@@ -59,8 +63,8 @@ my-document.mdex
 - **文件关联（Windows）**：一键将 mdex 注册为 `.mdex` / `.md` 的默认打开
   应用——见下文专节。
 - **体验细节**：浅色/深色主题（跨启动记忆选择，未手动选择前跟随系统外
-  观）、关闭前未保存更改确认、Ctrl+S / Ctrl+Shift+S / Ctrl+O / Ctrl+N 快
-  捷键、带字数与光标位置的状态栏。
+  观）、关闭前未保存更改确认、Ctrl+S / Ctrl+Shift+S / Ctrl+O / Ctrl+N /
+  Ctrl+F / Ctrl+Shift+F 快捷键、带字数与光标位置的状态栏。
 
 ## 快速开始
 

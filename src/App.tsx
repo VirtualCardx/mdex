@@ -36,6 +36,7 @@ import {
 } from "./lib/api";
 import { assetUrl, renderMarkdown } from "./lib/markdown";
 import { insertImageRef, runFormatAction } from "./lib/actions";
+import { formatMarkdown } from "./lib/format";
 import { loadTheme, saveTheme } from "./lib/settings";
 import type { CursorInfo, DocumentPayload, Theme, ViewMode } from "./lib/types";
 
@@ -103,6 +104,66 @@ export default function App() {
     setDocId(`doc-${payload.path ?? "untitled"}-${Date.now()}`);
   }, []);
 
+  /** Replace the editor text with `next` using the smallest possible
+   * change so the cursor and undo history survive (CodeMirror maps the
+   * selection through the edit). */
+  const applyEditorDiff = useCallback((view: EditorView, next: string) => {
+    const cur = view.state.doc.toString();
+    if (cur === next) return;
+    let start = 0;
+    const min = Math.min(cur.length, next.length);
+    while (start < min && cur[start] === next[start]) start += 1;
+    let endCur = cur.length;
+    let endNext = next.length;
+    while (endCur > start && endNext > start && cur[endCur - 1] === next[endNext - 1]) {
+      endCur -= 1;
+      endNext -= 1;
+    }
+    view.dispatch({
+      changes: { from: start, to: endCur, insert: next.slice(start, endNext) },
+    });
+  }, []);
+
+  /** After a successful save: refresh document state in place without
+   * remounting the editor (a fresh `key` would reset the cursor, history
+   * and scroll position). The editor text is only touched when the backend
+   * rewrote it — e.g. a .md → .mdex Save As pulls external images in and
+   * rewrites the references — and even then via the minimal diff above. */
+  const applySaveResult = useCallback(
+    (payload: DocumentPayload) => {
+      setDoc(payload);
+      const view = viewRef.current;
+      if (view && payload.markdown !== latest.current.markdown) {
+        applyEditorDiff(view, payload.markdown);
+        setMarkdown(payload.markdown);
+      }
+      // applyEditorDiff fires onChange, which marks the document dirty;
+      // everything it changed is already persisted, so clear it last.
+      setDirty(false);
+    },
+    [applyEditorDiff],
+  );
+
+  /** Format the whole document with Prettier. The diff-based replacement
+   * keeps cursor and undo history intact (Ctrl+Z reverts the formatting). */
+  const handleFormat = useCallback(async () => {
+    const view = viewRef.current;
+    if (!view) return;
+    try {
+      const next = await formatMarkdown(view.state.doc.toString());
+      if (next === view.state.doc.toString()) {
+        flash("Already formatted");
+        return;
+      }
+      applyEditorDiff(view, next);
+      setMarkdown(next);
+      setDirty(true);
+      flash("Formatted");
+    } catch (error) {
+      flash(`Format failed: ${String(error)}`);
+    }
+  }, [applyEditorDiff, flash]);
+
   /** Save the document; `as` forces the save-as dialog. Returns true on success.
    *
    * A direct save keeps the format of the file the document came from
@@ -133,7 +194,7 @@ export default function App() {
           if (!target) return false;
         }
         const payload = await saveDocument(target, latest.current.markdown);
-        applyPayload(payload);
+        applySaveResult(payload);
         flash(`Saved ${payload.fileName}`);
         return true;
       } catch (error) {
@@ -141,7 +202,7 @@ export default function App() {
         return false;
       }
     },
-    [applyPayload, doc, fileName, flash],
+    [applySaveResult, doc, fileName, flash],
   );
 
   /** Confirm unsaved changes. Resolves what should happen next. */
@@ -310,12 +371,14 @@ export default function App() {
     open: handleOpenDialog,
     save: () => doSave(false),
     saveAs: () => doSave(true),
+    format: handleFormat,
   });
   handlers.current = {
     newDoc: handleNew,
     open: handleOpenDialog,
     save: () => doSave(false),
     saveAs: () => doSave(true),
+    format: handleFormat,
   };
 
   // Global shortcuts.
@@ -335,6 +398,9 @@ export default function App() {
       } else if (key === "n") {
         event.preventDefault();
         void handlers.current.newDoc();
+      } else if (key === "f" && event.shiftKey) {
+        event.preventDefault();
+        void handlers.current.format();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -449,6 +515,9 @@ export default function App() {
         case "saveAs":
           void doSave(true);
           return;
+        case "format":
+          void handleFormat();
+          return;
         case "import":
           void handleImport();
           return;
@@ -469,7 +538,7 @@ export default function App() {
           return;
       }
     },
-    [doSave, handleExportHtml, handleExportMd, handleFileAssoc, handleImport,
+    [doSave, handleExportHtml, handleExportMd, handleFileAssoc, handleFormat, handleImport,
       handleInsertImage, handleNew, handleOpenDialog],
   );
 

@@ -47,6 +47,12 @@ A `sample.mdex` lives in the repository root and showcases all features.
   webview through the custom `mdexasset://` protocol (never unpacked to disk).
 - **Markdown niceties**: GFM tables and task lists, fenced code blocks with
   syntax highlighting (highlight.js), math via KaTeX, linkified URLs.
+- **Formatting**: one-click document formatting via Prettier
+  (Ctrl+Shift+F or the ✨ Format button) — normalizes heading spacing,
+  list markers, blank lines and more; Ctrl+Z reverts the whole pass.
+- **Find & replace**: source-editor search with regex, case and whole-word
+  toggles, plus replace / replace-all from the search panel (Ctrl+F,
+  F3 / Shift+F3 to step through matches).
 - **Image workflows**: paste an image from the clipboard, drag & drop an image
   file, or use the toolbar — all stored as archive assets. Plain `.md` files
   keep their external images where they live: relative references (e.g.
@@ -66,8 +72,8 @@ A `sample.mdex` lives in the repository root and showcases all features.
   `.mdex` / `.md` from the toolbar — see the section below.
 - **Polish**: light/dark themes (the choice is remembered across launches
   and follows the OS preference until changed), unsaved-change confirmation
-  on close, Ctrl+S / Ctrl+Shift+S / Ctrl+O / Ctrl+N shortcuts, status bar
-  with word count and cursor position.
+  on close, Ctrl+S / Ctrl+Shift+S / Ctrl+O / Ctrl+N / Ctrl+F /
+  Ctrl+Shift+F shortcuts, status bar with word count and cursor position.
 
 ## Getting started
 
