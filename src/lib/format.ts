@@ -1,18 +1,20 @@
 /**
  * Whole-document markdown formatting via Prettier.
  *
- * Uses the standalone browser build with only the markdown plugin so the
- * bundle stays small; the source editor is the single source of truth the
- * formatted text is applied back to.
+ * Uses the standalone browser build with only the markdown plugin, loaded on
+ * demand: Prettier is ~340 KB and never needed before the user asks for a
+ * format, so it stays out of the startup bundle. The source editor is the
+ * single source of truth the formatted text is applied back to.
  */
-
-import * as prettier from "prettier/standalone";
-import * as prettierMarkdown from "prettier/plugins/markdown";
 
 /** Format markdown source with Prettier's default markdown style. */
 export async function formatMarkdown(source: string): Promise<string> {
-  return prettier.format(source, {
+  const [{ format }, markdown] = await Promise.all([
+    import("prettier/standalone"),
+    import("prettier/plugins/markdown"),
+  ]);
+  return format(source, {
     parser: "markdown",
-    plugins: [prettierMarkdown],
+    plugins: [markdown],
   });
 }

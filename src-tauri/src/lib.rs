@@ -12,7 +12,7 @@ fn file_arg<I: Iterator<Item = String>>(args: I) -> Option<String> {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+        tauri::Builder::default()
         // Must stay first: routes launches from a second instance (e.g. a
         // double-clicked file while mdex is running) into this instance.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -59,6 +59,9 @@ pub fn run() {
             // the webview is ready.
             if let Some(path) = file_arg(std::env::args()) {
                 app.state::<mdex::PendingOpen>().set("main", path);
+            }
+            if let Some(window) = app.get_webview_window("main") {
+                commands::reveal_when_stuck(window);
             }
             Ok(())
         })

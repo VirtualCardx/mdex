@@ -52,12 +52,32 @@ pub fn open_window(app: &AppHandle, path: String) -> tauri::Result<WebviewWindow
         .cloned()
         .unwrap_or_default();
     config.label = label.clone();
-    let window = WebviewWindowBuilder::from_config(app, &config).and_then(|builder| builder.build());
-    if window.is_err() {
-        // Nothing will ever consume the stashed path.
-        app.state::<mdex::PendingOpen>().remove(&label);
-    }
-    window
+    let built = WebviewWindowBuilder::from_config(app, &config).and_then(|builder| builder.build());
+    let window = match built {
+        Ok(window) => window,
+        Err(error) => {
+            // Nothing will ever consume the stashed path.
+            app.state::<mdex::PendingOpen>().remove(&label);
+            return Err(error);
+        }
+    };
+    reveal_when_stuck(window.clone());
+    Ok(window)
+}
+
+/// Safety net for the hidden-until-ready startup: windows are created with
+/// `visible: false` so the user never sees the unpainted window or webview,
+/// and the frontend reveals them once its first real frame is painted (see
+/// `App.tsx`). If it never gets that far — a broken page, a dev-server
+/// error — reveal the window after a grace period instead of leaving the
+/// application invisible.
+pub fn reveal_when_stuck(window: WebviewWindow) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(4_000));
+        if !window.is_visible().unwrap_or(false) {
+            let _ = window.show();
+        }
+    });
 }
 
 /// Open `path` in a new window (Ctrl+Shift+O) instead of replacing the

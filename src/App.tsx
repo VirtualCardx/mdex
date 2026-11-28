@@ -10,6 +10,7 @@ import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } f
 import type { EditorView } from "@codemirror/view";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { ask } from "@tauri-apps/plugin-dialog";
 import Editor from "./components/Editor";
 import Preview from "./components/Preview";
@@ -34,18 +35,20 @@ import {
   saveDocument,
   unregisterFileAssociations,
 } from "./lib/api";
-import { assetUrl, renderMarkdown } from "./lib/markdown";
+import { assetUrl, loadMarkdownRenderer, type MarkdownRenderer } from "./lib/markdown";
 import { insertImageRef, runFormatAction } from "./lib/actions";
 import { formatMarkdown } from "./lib/format";
-import { loadTheme, saveTheme } from "./lib/settings";
+import { THEME_BACKGROUND, loadTheme, saveTheme } from "./lib/settings";
 import type { CursorInfo, DocumentPayload, Theme, ViewMode } from "./lib/types";
-// The same stylesheets the app loads (see main.tsx), inlined into exported HTML.
-import highlightCss from "highlight.js/styles/github-dark.css?raw";
-import katexCss from "katex/dist/katex.min.css?raw";
 
 type SaveChoice = "saved" | "discard" | "cancel";
 
-const EXPORT_HTML_CSS = `
+/** Upper bound on the hidden-until-ready startup (see `revealWindow`). */
+const STARTUP_REVEAL_TIMEOUT_MS = 1500;
+
+/** Styles for a standalone HTML export: the page chrome plus the code-theme
+ * and KaTeX stylesheets the app itself renders with. */
+const exportHtmlCss = (highlightCss: string, katexCss: string) => `
 :root { color-scheme: light dark; }
 body { margin: 0; font-family: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   background: #ffffff; color: #1f2328; line-height: 1.7; }
@@ -76,6 +79,13 @@ export default function App() {
   const [message, setMessage] = useState("");
   const [editorWidth, setEditorWidth] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  // Startup: the native window is created hidden so the user never sees the
+  // unpainted window or an unthemed frame. It is revealed once the first
+  // real frame is ready: startup file loaded and the deferred preview caught
+  // up (see `ready` below and `revealWindow`). The markdown renderer is
+  // loaded only after the reveal, so the preview starts empty.
+  const [startupDone, setStartupDone] = useState(false);
+  const [renderer, setRenderer] = useState<MarkdownRenderer | null>(null);
 
   const viewRef = useRef<EditorView | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
@@ -318,6 +328,7 @@ export default function App() {
     const target = await pickSaveTarget(["html"], "HTML", `${base || "document"}.html`);
     if (!target) return;
     try {
+      const { renderMarkdown, HIGHLIGHT_CSS, KATEX_CSS } = await loadMarkdownRenderer();
       let html = renderMarkdown(latest.current.markdown);
       const keys = doc?.assetKeys ?? [];
       for (const key of keys) {
@@ -343,7 +354,7 @@ export default function App() {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title.replace(/[<>&]/g, "")}</title>
-<style>${EXPORT_HTML_CSS}</style>
+<style>${exportHtmlCss(HIGHLIGHT_CSS, KATEX_CSS)}</style>
 </head>
 <body><article>${html}</article></body>
 </html>`;
@@ -494,17 +505,77 @@ export default function App() {
     viewRef.current?.focus();
   }, [mode]);
 
-  // Open the file passed to the process at launch (OS association).
+  // Startup, part 1: open the launch file, if any, while the window is still
+  // hidden; `startupDone` gates the reveal below.
   useEffect(() => {
     void (async () => {
-      const path = await getStartupFile();
-      if (path) await openPath(path);
+      try {
+        const path = await getStartupFile();
+        if (path) await openPath(path);
+      } catch (error) {
+        flash(`Open failed: ${String(error)}`);
+      } finally {
+        setStartupDone(true);
+      }
     })();
-  }, [openPath]);
+  }, [flash, openPath]);
+
+  // Keep the native surface behind the webview in the theme color, so the
+  // first visible frame (and any later resize) never flashes another color.
+  useEffect(() => {
+    void getCurrentWebviewWindow()
+      .setBackgroundColor(THEME_BACKGROUND[theme])
+      .catch(() => undefined);
+  }, [theme]);
+
+  const shownRef = useRef(false);
+  const revealWindow = useCallback(() => {
+    if (shownRef.current) return;
+    shownRef.current = true;
+    void getCurrentWindow()
+      .show()
+      // Let the timeout fallback retry if the IPC call failed.
+      .catch(() => {
+        shownRef.current = false;
+      });
+    // Only now load the markdown pipeline: parsing its ~1.3 MB chunk on the
+    // main thread would delay the first frame. The preview fills in as soon
+    // as the chunk arrives (exports await the same loader).
+    void loadMarkdownRenderer()
+      .then((module) => setRenderer(() => module.renderMarkdown))
+      .catch(() => undefined);
+  }, []);
 
   // Render pipeline: defer heavy markdown rendering while typing.
   const deferred = useDeferredValue(markdown);
-  const html = useMemo(() => renderMarkdown(deferred), [deferred]);
+  const html = useMemo(
+    () => (renderer && deferred ? renderer(deferred) : ""),
+    [renderer, deferred],
+  );
+  // The window is safe to show once the launch file produced a frame.
+  const ready = startupDone && deferred === markdown;
+
+  // Startup, part 2: reveal the window once that frame is actually painted
+  // (two animation frames: the first callback runs before the paint, the
+  // second after it), so the first visible frame is the finished UI. A
+  // timeout reveals it regardless so a slow or failing load can never leave
+  // the app invisible.
+  useEffect(() => {
+    if (!ready) return;
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(revealWindow);
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, [ready, revealWindow]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(revealWindow, STARTUP_REVEAL_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [revealWindow]);
 
   const words = useMemo(
     () => markdown.split(/\s+/).filter((w) => w.length > 0).length,
