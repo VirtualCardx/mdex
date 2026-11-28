@@ -168,6 +168,11 @@ body {
   background: var(--bg);
 }
 
+/* Hidden rather than unmounted in preview mode so the editor keeps its undo history. */
+.main.preview .editor-pane {
+  display: none;
+}
+
 .editor-host,
 .editor-host .cm-editor {
   height: 100%;

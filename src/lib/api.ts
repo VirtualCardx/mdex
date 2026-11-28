@@ -13,6 +13,14 @@ export function openMdex(path: string): Promise<DocumentPayload> {
 }
 
 /**
+ * Open a document in a new application window. The new window loads the file
+ * on startup, exactly like a file passed at launch.
+ */
+export function openInNewWindow(path: string): Promise<void> {
+  return invoke<void>("open_in_new_window", { path });
+}
+
+/**
  * Save the document. The format follows the target extension: `.mdex`
  * writes an archive, `.md` writes plain markdown + `assets/` folder.
  */

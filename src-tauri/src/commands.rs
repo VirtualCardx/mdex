@@ -4,27 +4,69 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use base64::Engine as _;
 use tauri::http;
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, State, WebviewWindow, WebviewWindowBuilder};
 
 use crate::mdex::{self, AppState, DocumentPayload};
 
 #[tauri::command]
-pub fn new_document(state: State<AppState>) -> Result<DocumentPayload, String> {
+pub fn new_document(window: WebviewWindow, state: State<AppState>) -> Result<DocumentPayload, String> {
     let doc = mdex::new_document("", None);
     let payload = mdex::payload_of(&doc);
-    *state.0.lock().unwrap() = Some(doc);
+    state.set(window.label(), doc);
     Ok(payload)
 }
 
 #[tauri::command]
-pub fn open_mdex(path: String, state: State<AppState>) -> Result<DocumentPayload, String> {
+pub fn open_mdex(
+    path: String,
+    window: WebviewWindow,
+    state: State<AppState>,
+) -> Result<DocumentPayload, String> {
     let doc = mdex::open(PathBuf::from(&path)).map_err(|e| e.to_string())?;
     let payload = mdex::payload_of(&doc);
-    *state.0.lock().unwrap() = Some(doc);
+    state.set(window.label(), doc);
     Ok(payload)
+}
+
+/// Open `path` in a new application window and return the window. The path
+/// is stashed under the window's label so its frontend loads the document on
+/// startup, exactly like a launch argument. The window mirrors the `main`
+/// window configuration (size, title, minimum size...), only with its own
+/// label. Used both by the Ctrl+Shift+O command and for files handed to a
+/// second instance by the OS file association.
+pub fn open_window(app: &AppHandle, path: String) -> tauri::Result<WebviewWindow> {
+    let counter = app.state::<mdex::WindowCounter>();
+    let label = format!("doc-{}", counter.0.fetch_add(1, Ordering::Relaxed) + 1);
+    app.state::<mdex::PendingOpen>().set(&label, path);
+
+    let mut config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .cloned()
+        .unwrap_or_default();
+    config.label = label.clone();
+    let window = WebviewWindowBuilder::from_config(app, &config).and_then(|builder| builder.build());
+    if window.is_err() {
+        // Nothing will ever consume the stashed path.
+        app.state::<mdex::PendingOpen>().remove(&label);
+    }
+    window
+}
+
+/// Open `path` in a new window (Ctrl+Shift+O) instead of replacing the
+/// document shown by the current one.
+#[tauri::command]
+pub fn open_in_new_window(app: AppHandle, path: String) -> Result<(), String> {
+    open_window(&app, path)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Save the document to `path`. The format follows the target extension:
@@ -35,20 +77,21 @@ pub fn open_mdex(path: String, state: State<AppState>) -> Result<DocumentPayload
 pub fn save_document(
     path: Option<String>,
     markdown: String,
+    window: WebviewWindow,
     state: State<AppState>,
 ) -> Result<DocumentPayload, String> {
-    let mut guard = state.0.lock().unwrap();
-    let doc = guard.as_mut().ok_or("no document is open")?;
-    doc.markdown = markdown;
-    doc.meta.modified = mdex::now_rfc3339();
+    state.with_document(window.label(), |doc| {
+        doc.markdown = markdown;
+        doc.meta.modified = mdex::now_rfc3339();
 
-    let target = match path {
-        Some(p) => PathBuf::from(p),
-        None => doc.path.clone().ok_or("no path: use Save As")?,
-    };
+        let target = match path {
+            Some(p) => PathBuf::from(p),
+            None => doc.path.clone().ok_or("no path: use Save As")?,
+        };
 
-    save_to(doc, &target)?;
-    Ok(mdex::payload_of(doc))
+        save_to(doc, &target)?;
+        Ok(mdex::payload_of(doc))
+    })
 }
 
 /// Shared save path behind `save_document`: the target extension decides the
@@ -89,8 +132,16 @@ fn write_plain(
             let assets_dir = parent.join("assets");
             fs::create_dir_all(&assets_dir).map_err(|e| e.to_string())?;
             for (key, bytes) in assets {
-                let name = key.strip_prefix("assets/").unwrap_or(key);
-                fs::write(assets_dir.join(name), bytes).map_err(|e| e.to_string())?;
+                // `open()` rejects unsafe keys; this guard keeps the join
+                // below the folder even if a key arrives from elsewhere.
+                if !mdex::is_safe_asset_key(key) {
+                    continue;
+                }
+                let file = assets_dir.join(key.strip_prefix("assets/").unwrap_or(key));
+                if let Some(dir) = file.parent() {
+                    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                }
+                fs::write(file, bytes).map_err(|e| e.to_string())?;
             }
         }
     }
@@ -231,21 +282,27 @@ fn markdown_dest(key: &str) -> String {
 /// Import a plain `.md` file. The source path is kept on the document so a
 /// direct save writes the file back in place (still as `.md`).
 #[tauri::command]
-pub fn import_markdown(path: String, state: State<AppState>) -> Result<DocumentPayload, String> {
+pub fn import_markdown(
+    path: String,
+    window: WebviewWindow,
+    state: State<AppState>,
+) -> Result<DocumentPayload, String> {
     let markdown = fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let title = mdex::title_from_markdown(&markdown);
     let mut doc = mdex::new_document(markdown, title);
     doc.path = Some(PathBuf::from(&path));
     let payload = mdex::payload_of(&doc);
-    *state.0.lock().unwrap() = Some(doc);
+    state.set(window.label(), doc);
     Ok(payload)
 }
 
 /// Copy an external file into the open document's assets. Returns the asset key.
 #[tauri::command]
-pub fn add_asset(file_path: String, state: State<AppState>) -> Result<String, String> {
-    let mut guard = state.0.lock().unwrap();
-    let doc = guard.as_mut().ok_or("no document is open")?;
+pub fn add_asset(
+    file_path: String,
+    window: WebviewWindow,
+    state: State<AppState>,
+) -> Result<String, String> {
     let mut file = fs::File::open(&file_path).map_err(|e| format!("cannot read {file_path}: {e}"))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
@@ -253,10 +310,12 @@ pub fn add_asset(file_path: String, state: State<AppState>) -> Result<String, St
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| String::from("asset"));
-    let key = mdex::unique_asset_key(&doc.assets, &name, "bin");
-    doc.assets.insert(key.clone(), bytes);
-    doc.meta.modified = mdex::now_rfc3339();
-    Ok(key)
+    Ok(state.with_document(window.label(), |doc| {
+        let key = mdex::unique_asset_key(&doc.assets, &name, "bin");
+        doc.assets.insert(key.clone(), bytes);
+        doc.meta.modified = mdex::now_rfc3339();
+        key
+    }))
 }
 
 /// Add an asset from raw base64 bytes (e.g. an image pasted from the
@@ -265,26 +324,32 @@ pub fn add_asset(file_path: String, state: State<AppState>) -> Result<String, St
 pub fn add_asset_bytes(
     name: String,
     base64_data: String,
+    window: WebviewWindow,
     state: State<AppState>,
 ) -> Result<String, String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(base64_data.trim())
         .map_err(|e| format!("invalid base64: {e}"))?;
-    let mut guard = state.0.lock().unwrap();
-    let doc = guard.as_mut().ok_or("no document is open")?;
-    let key = mdex::unique_asset_key(&doc.assets, &name, "png");
-    doc.assets.insert(key.clone(), bytes);
-    doc.meta.modified = mdex::now_rfc3339();
-    Ok(key)
+    Ok(state.with_document(window.label(), |doc| {
+        let key = mdex::unique_asset_key(&doc.assets, &name, "png");
+        doc.assets.insert(key.clone(), bytes);
+        doc.meta.modified = mdex::now_rfc3339();
+        key
+    }))
 }
 
 /// Export the current document as a plain `.md` file; assets are written to
 /// an `assets/` folder next to it so relative references keep working.
 #[tauri::command]
-pub fn export_markdown(path: String, markdown: String, state: State<AppState>) -> Result<(), String> {
-    let guard = state.0.lock().unwrap();
-    let doc = guard.as_ref().ok_or("no document is open")?;
-    write_plain(&PathBuf::from(&path), &markdown, &doc.assets)
+pub fn export_markdown(
+    path: String,
+    markdown: String,
+    window: WebviewWindow,
+    state: State<AppState>,
+) -> Result<(), String> {
+    state.with_document(window.label(), |doc| {
+        write_plain(&PathBuf::from(&path), &markdown, &doc.assets)
+    })
 }
 
 /// Save a fully-rendered, self-contained HTML page produced by the frontend.
@@ -299,11 +364,14 @@ pub fn export_html(path: String, html: String) -> Result<(), String> {
     fs::write(&target, html).map_err(|e| e.to_string())
 }
 
-/// Consume the file path passed to the process at launch (OS file
-/// association double-click). Returns `None` after the first call.
+/// Consume the file path stashed for this window (launch argument or a
+/// second-instance launch). Returns `None` after the first call.
 #[tauri::command]
-pub fn get_startup_file(state: State<mdex::PendingOpen>) -> Option<String> {
-    state.0.lock().unwrap().take()
+pub fn get_startup_file(
+    window: WebviewWindow,
+    pending: State<mdex::PendingOpen>,
+) -> Option<String> {
+    pending.take(window.label())
 }
 
 #[cfg(windows)]
@@ -367,9 +435,11 @@ pub fn handle_asset_scheme(
         return not_found("invalid asset key");
     }
 
+    // Assets are served from the document of the window that made the
+    // request, so several open documents never shadow each other.
     let state = ctx.app_handle().state::<AppState>();
     let guard = state.0.lock().unwrap();
-    let Some(doc) = guard.as_ref() else {
+    let Some(doc) = guard.get(ctx.webview_label()) else {
         return not_found("no document open");
     };
     let bytes = match doc.assets.get(&key) {

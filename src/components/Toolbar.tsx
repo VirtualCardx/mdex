@@ -9,7 +9,6 @@ export type ToolbarAction =
   | "open"
   | "save"
   | "saveAs"
-  | "import"
   | "exportMd"
   | "exportHtml"
   | "image"
@@ -48,13 +47,16 @@ interface ButtonSpec {
 
 const FILE_BUTTONS: ButtonSpec[] = [
   { id: "new", label: "New", title: "New document (Ctrl+N)" },
-  { id: "open", label: "Open", title: "Open .mdex or .md (Ctrl+O)" },
+  {
+    id: "open",
+    label: "Open",
+    title: "Open .mdex or .md in this window (Ctrl+O)\nCtrl+Shift+O opens it in a new window",
+  },
   { id: "save", label: "Save", title: "Save (Ctrl+S)" },
   { id: "saveAs", label: "Save As", title: "Save as .mdex (Ctrl+Shift+S)" },
 ];
 
 const IO_BUTTONS: ButtonSpec[] = [
-  { id: "import", label: "Import .md", title: "Import a plain markdown file" },
   { id: "exportMd", label: "Export .md", title: "Export markdown + assets folder" },
   { id: "exportHtml", label: "Export .html", title: "Export self-contained HTML" },
   { id: "image", label: "Image", title: "Embed an image into the document" },

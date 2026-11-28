@@ -8,7 +8,6 @@
 
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { EditorView } from "@codemirror/view";
-import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -26,6 +25,7 @@ import {
   importMarkdown,
   newDocument,
   openMdex,
+  openInNewWindow,
   pickDocumentToOpen,
   pickImageToAdd,
   pickSaveTarget,
@@ -39,6 +39,9 @@ import { insertImageRef, runFormatAction } from "./lib/actions";
 import { formatMarkdown } from "./lib/format";
 import { loadTheme, saveTheme } from "./lib/settings";
 import type { CursorInfo, DocumentPayload, Theme, ViewMode } from "./lib/types";
+// The same stylesheets the app loads (see main.tsx), inlined into exported HTML.
+import highlightCss from "highlight.js/styles/github-dark.css?raw";
+import katexCss from "katex/dist/katex.min.css?raw";
 
 type SaveChoice = "saved" | "discard" | "cancel";
 
@@ -56,6 +59,10 @@ table { border-collapse: collapse; margin: 1em 0; }
 th, td { border: 1px solid #d8dee4; padding: 6px 12px; }
 img { max-width: 100%; border-radius: 6px; }
 .katex-display { overflow-x: auto; overflow-y: hidden; }
+${highlightCss}
+/* KaTeX fonts are not bundled into the export; the CSS falls back to
+   Times New Roman / serif for glyphs it cannot find. */
+${katexCss}
 `;
 
 export default function App() {
@@ -247,11 +254,16 @@ export default function App() {
     if (path) await openPath(path);
   }, [ensureSaved, openPath]);
 
-  const handleImport = useCallback(async () => {
-    if ((await ensureSaved()) === "cancel") return;
+  /** Open a document in its own window; the current one is left untouched. */
+  const handleOpenInNewWindow = useCallback(async () => {
     const path = await pickDocumentToOpen();
-    if (path) await openPath(path);
-  }, [ensureSaved, openPath]);
+    if (!path) return;
+    try {
+      await openInNewWindow(path);
+    } catch (error) {
+      flash(`Open failed: ${String(error)}`);
+    }
+  }, [flash]);
 
   const insertAssetFromDisk = useCallback(
     async (filePath: string) => {
@@ -369,6 +381,7 @@ export default function App() {
   const handlers = useRef({
     newDoc: handleNew,
     open: handleOpenDialog,
+    openNew: handleOpenInNewWindow,
     save: () => doSave(false),
     saveAs: () => doSave(true),
     format: handleFormat,
@@ -376,6 +389,7 @@ export default function App() {
   handlers.current = {
     newDoc: handleNew,
     open: handleOpenDialog,
+    openNew: handleOpenInNewWindow,
     save: () => doSave(false),
     saveAs: () => doSave(true),
     format: handleFormat,
@@ -392,6 +406,9 @@ export default function App() {
       } else if (key === "s" && event.shiftKey) {
         event.preventDefault();
         void handlers.current.saveAs();
+      } else if (key === "o" && event.shiftKey) {
+        event.preventDefault();
+        void handlers.current.openNew();
       } else if (key === "o") {
         event.preventDefault();
         void handlers.current.open();
@@ -469,6 +486,14 @@ export default function App() {
     saveTheme(theme);
   }, [theme]);
 
+  // The editor pane is only hidden (not unmounted) in preview mode, so make
+  // CodeMirror re-measure and take focus back when it becomes visible again.
+  useEffect(() => {
+    if (mode === "preview") return;
+    viewRef.current?.requestMeasure();
+    viewRef.current?.focus();
+  }, [mode]);
+
   // Open the file passed to the process at launch (OS association).
   useEffect(() => {
     void (async () => {
@@ -476,20 +501,6 @@ export default function App() {
       if (path) await openPath(path);
     })();
   }, [openPath]);
-
-  // A second instance was launched with a file (single-instance plugin).
-  useEffect(() => {
-    const promise = listen<string>("mdex:open-file", (event) => {
-      const path = event.payload;
-      void (async () => {
-        if ((await ensureSaved()) === "cancel") return;
-        await openPath(path);
-      })();
-    });
-    return () => {
-      void promise.then((unlisten) => unlisten());
-    };
-  }, [ensureSaved, openPath]);
 
   // Render pipeline: defer heavy markdown rendering while typing.
   const deferred = useDeferredValue(markdown);
@@ -518,9 +529,6 @@ export default function App() {
         case "format":
           void handleFormat();
           return;
-        case "import":
-          void handleImport();
-          return;
         case "exportMd":
           void handleExportMd();
           return;
@@ -538,7 +546,7 @@ export default function App() {
           return;
       }
     },
-    [doSave, handleExportHtml, handleExportMd, handleFileAssoc, handleFormat, handleImport,
+    [doSave, handleExportHtml, handleExportMd, handleFileAssoc, handleFormat,
       handleInsertImage, handleNew, handleOpenDialog],
   );
 
@@ -582,27 +590,26 @@ export default function App() {
         ref={mainRef}
         className={`main ${mode} ${dragOver ? "drag-over" : ""}`}
       >
-        {mode !== "preview" && (
-          <div
-            className="pane editor-pane"
-            style={editorWidth !== null ? { width: `${editorWidth}px` } : undefined}
-          >
-            <Editor
-              key={docId}
-              initialDoc={markdown}
-              onChange={(next) => {
-                setMarkdown(next);
-                setDirty(true);
-              }}
-              onCursor={setCursor}
-              onScrollRatio={syncPreviewScroll}
-              onView={(view) => {
-                viewRef.current = view;
-              }}
-              onPasteImage={handlePasteImage}
-            />
-          </div>
-        )}
+        {/* Kept mounted while hidden in preview mode so the undo history survives. */}
+        <div
+          className="pane editor-pane"
+          style={editorWidth !== null ? { width: `${editorWidth}px` } : undefined}
+        >
+          <Editor
+            key={docId}
+            initialDoc={markdown}
+            onChange={(next) => {
+              setMarkdown(next);
+              setDirty(true);
+            }}
+            onCursor={setCursor}
+            onScrollRatio={syncPreviewScroll}
+            onView={(view) => {
+              viewRef.current = view;
+            }}
+            onPasteImage={handlePasteImage}
+          />
+        </div>
         {mode === "split" && <div className="divider" onPointerDown={startResize} />}
         {mode !== "edit" && (
           <div className="pane">

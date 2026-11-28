@@ -4,8 +4,13 @@
  * Relative image references (e.g. `assets/foo.png`) are rewritten to the
  * `mdexasset://` custom protocol, which is served from the loaded archive by
  * the Rust backend.
+ *
+ * The output is sanitized with DOMPurify: documents are untrusted input, and
+ * raw HTML that survived into the webview could run script with access to the
+ * Tauri IPC.
  */
 
+import DOMPurify from "dompurify";
 import MarkdownIt from "markdown-it";
 import hljs from "highlight.js";
 // The package ships its own types; this shim is a fallback for older versions.
@@ -116,5 +121,5 @@ md.renderer.rules.image = (tokens, idx, options, env, self) => {
 };
 
 export function renderMarkdown(source: string): string {
-  return md.render(source);
+  return DOMPurify.sanitize(md.render(source));
 }
