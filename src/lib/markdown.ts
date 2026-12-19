@@ -30,14 +30,9 @@ export function assetUrl(key: string): string {
 
 export type MarkdownRenderer = (source: string) => string;
 
-let loading: Promise<typeof import("./markdown-renderer")> | null = null;
-
-/** Resolves once the rendering pipeline is ready; later calls share the result. */
-export function loadMarkdownRenderer(): Promise<typeof import("./markdown-renderer")> {
-  loading ??= import("./markdown-renderer").catch((error: unknown) => {
-    // Let the next call retry instead of caching a permanent failure.
-    loading = null;
-    throw error;
-  });
-  return loading;
+/** ES modules cache the parser and any previously requested extensions. */
+export async function loadMarkdownRenderer(math: boolean, code: boolean) {
+  const renderer = await import("./markdown-renderer");
+  await renderer.enableFeatures(math, code);
+  return renderer;
 }

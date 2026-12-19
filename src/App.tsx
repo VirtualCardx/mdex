@@ -6,13 +6,13 @@
  * unsaved-change confirmation, drag & drop and window close interception.
  */
 
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { EditorView } from "@codemirror/view";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { ask } from "@tauri-apps/plugin-dialog";
-import Editor from "./components/Editor";
+import { FileText } from "lucide-react";
 import Preview from "./components/Preview";
 import Toolbar, { type ToolbarAction } from "./components/Toolbar";
 import StatusBar from "./components/StatusBar";
@@ -41,6 +41,11 @@ import { formatMarkdown } from "./lib/format";
 import { THEME_BACKGROUND, loadTheme, saveTheme } from "./lib/settings";
 import type { CursorInfo, DocumentPayload, Theme, ViewMode } from "./lib/types";
 
+// Start fetching CodeMirror and the one-shot native launch argument together.
+const editorModule = import("./components/Editor");
+const Editor = lazy(() => editorModule);
+const startupFile = getStartupFile().then(path => ({ path }), error => ({ path: null, error }));
+
 type SaveChoice = "saved" | "discard" | "cancel";
 
 /** Upper bound on the hidden-until-ready startup (see `revealWindow`). */
@@ -68,6 +73,8 @@ ${highlightCss}
 ${katexCss}
 `;
 
+const clampSplit = (value: number) => Math.max(25, Math.min(75, value));
+
 export default function App() {
   const [doc, setDoc] = useState<DocumentPayload | null>(null);
   const [markdown, setMarkdown] = useState("");
@@ -77,14 +84,19 @@ export default function App() {
   const [mode, setMode] = useState<ViewMode>("split");
   const [cursor, setCursor] = useState<CursorInfo>({ ln: 1, col: 1 });
   const [message, setMessage] = useState("");
-  const [editorWidth, setEditorWidth] = useState<number | null>(null);
+  const [split, setSplit] = useState(() => {
+    try { return clampSplit(Number(localStorage.getItem("mdex.split")) || 50); }
+    catch { return 50; }
+  });
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      try { localStorage.setItem("mdex.split", String(split)); } catch { /* optional */ }
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [split]);
   const [dragOver, setDragOver] = useState(false);
-  // Startup: the native window is created hidden so the user never sees the
-  // unpainted window or an unthemed frame. It is revealed once the first
-  // real frame is ready: startup file loaded and the deferred preview caught
-  // up (see `ready` below and `revealWindow`). The markdown renderer is
-  // loaded only after the reveal, so the preview starts empty.
   const [startupDone, setStartupDone] = useState(false);
+  const [shown, setShown] = useState(false);
   const [renderer, setRenderer] = useState<MarkdownRenderer | null>(null);
 
   const viewRef = useRef<EditorView | null>(null);
@@ -117,6 +129,8 @@ export default function App() {
   const applyPayload = useCallback((payload: DocumentPayload) => {
     setDoc(payload);
     setMarkdown(payload.markdown);
+    setCursor({ ln: 1, col: 1 });
+    previewRef.current?.scrollTo(0, 0);
     setDirty(false);
     setDocId(`doc-${payload.path ?? "untitled"}-${Date.now()}`);
   }, []);
@@ -167,7 +181,12 @@ export default function App() {
     const view = viewRef.current;
     if (!view) return;
     try {
-      const next = await formatMarkdown(view.state.doc.toString());
+      const source = view.state.doc;
+      const next = await formatMarkdown(source.toString());
+      if (viewRef.current !== view || view.state.doc !== source) {
+        flash("Document changed. Format again.");
+        return;
+      }
       if (next === view.state.doc.toString()) {
         flash("Already formatted");
         return;
@@ -328,8 +347,13 @@ export default function App() {
     const target = await pickSaveTarget(["html"], "HTML", `${base || "document"}.html`);
     if (!target) return;
     try {
-      const { renderMarkdown, HIGHLIGHT_CSS, KATEX_CSS } = await loadMarkdownRenderer();
-      let html = renderMarkdown(latest.current.markdown);
+      const source = latest.current.markdown;
+      const [{ renderMarkdown }, { default: HIGHLIGHT_CSS }, { default: KATEX_CSS }] = await Promise.all([
+        loadMarkdownRenderer(true, true),
+        import("highlight.js/styles/github-dark.css?raw"),
+        import("katex/dist/katex.min.css?raw"),
+      ]);
+      let html = renderMarkdown(source);
       const keys = doc?.assetKeys ?? [];
       for (const key of keys) {
         try {
@@ -508,16 +532,21 @@ export default function App() {
   // Startup, part 1: open the launch file, if any, while the window is still
   // hidden; `startupDone` gates the reveal below.
   useEffect(() => {
+    let active = true;
     void (async () => {
       try {
-        const path = await getStartupFile();
+        const result = await startupFile;
+        if (!active) return;
+        if ("error" in result) throw result.error;
+        const { path } = result;
         if (path) await openPath(path);
       } catch (error) {
         flash(`Open failed: ${String(error)}`);
       } finally {
-        setStartupDone(true);
+        if (active) setStartupDone(true);
       }
     })();
+    return () => { active = false; };
   }, [flash, openPath]);
 
   // Keep the native surface behind the webview in the theme color, so the
@@ -538,44 +567,43 @@ export default function App() {
       .catch(() => {
         shownRef.current = false;
       });
-    // Only now load the markdown pipeline: parsing its ~1.3 MB chunk on the
-    // main thread would delay the first frame. The preview fills in as soon
-    // as the chunk arrives (exports await the same loader).
-    void loadMarkdownRenderer()
-      .then((module) => setRenderer(() => module.renderMarkdown))
-      .catch(() => undefined);
+    setShown(true);
   }, []);
 
-  // Render pipeline: defer heavy markdown rendering while typing.
-  const deferred = useDeferredValue(markdown);
-  const html = useMemo(
-    () => (renderer && deferred ? renderer(deferred) : ""),
-    [renderer, deferred],
-  );
-  // The window is safe to show once the launch file produced a frame.
-  const ready = startupDone && deferred === markdown;
-
-  // Startup, part 2: reveal the window once that frame is actually painted
-  // (two animation frames: the first callback runs before the paint, the
-  // second after it), so the first visible frame is the finished UI. A
-  // timeout reveals it regardless so a slow or failing load can never leave
-  // the app invisible.
+  // The themed shell can paint while CodeMirror initializes.
   useEffect(() => {
-    if (!ready) return;
-    let second = 0;
-    const first = requestAnimationFrame(() => {
-      second = requestAnimationFrame(revealWindow);
-    });
-    return () => {
-      cancelAnimationFrame(first);
-      cancelAnimationFrame(second);
-    };
-  }, [ready, revealWindow]);
+    if (!startupDone) return;
+    const frame = requestAnimationFrame(revealWindow);
+    return () => cancelAnimationFrame(frame);
+  }, [startupDone, revealWindow]);
 
   useEffect(() => {
     const timer = window.setTimeout(revealWindow, STARTUP_REVEAL_TIMEOUT_MS);
     return () => window.clearTimeout(timer);
   }, [revealWindow]);
+
+  const deferred = useDeferredValue(mode === "edit" ? "" : markdown);
+  const needsPreview = shown && !!deferred;
+  const [math, code] = useMemo(
+    () => [deferred.includes("$"), /```|~~~/.test(deferred)],
+    [deferred],
+  );
+  const [previewError, setPreviewError] = useState(false);
+  useEffect(() => {
+    if (!needsPreview) return;
+    let active = true;
+    setPreviewError(false);
+    void loadMarkdownRenderer(math, code).then(
+      module => { if (active) setRenderer(() => (source: string) => module.renderMarkdown(source)); },
+      () => { if (active) setPreviewError(true); },
+    );
+    return () => { active = false; };
+  }, [needsPreview, math, code]);
+
+  const html = useMemo(
+    () => (renderer && deferred ? renderer(deferred) : ""),
+    [renderer, deferred],
+  );
 
   const words = useMemo(
     () => markdown.split(/\s+/).filter((w) => w.length > 0).length,
@@ -587,6 +615,9 @@ export default function App() {
       switch (id) {
         case "new":
           void handleNew();
+          return;
+        case "openNew":
+          void handleOpenInNewWindow();
           return;
         case "open":
           void handleOpenDialog();
@@ -618,28 +649,8 @@ export default function App() {
       }
     },
     [doSave, handleExportHtml, handleExportMd, handleFileAssoc, handleFormat,
-      handleInsertImage, handleNew, handleOpenDialog],
+      handleInsertImage, handleNew, handleOpenDialog, handleOpenInNewWindow],
   );
-
-  // Divider drag: adjust editor pane width.
-  const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    const container = mainRef.current;
-    if (!container) return;
-    const startX = event.clientX;
-    const startWidth = viewRef.current?.scrollDOM.clientWidth ?? container.clientWidth / 2;
-    const onMove = (moveEvent: PointerEvent) => {
-      const delta = moveEvent.clientX - startX;
-      const max = container.clientWidth - 300;
-      setEditorWidth(Math.min(Math.max(300, startWidth + delta), Math.max(300, max)));
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  };
 
   const syncPreviewScroll = (ratio: number) => {
     const el = previewRef.current;
@@ -651,6 +662,8 @@ export default function App() {
   return (
     <div className="app" data-theme={theme}>
       <Toolbar
+        dirty={dirty}
+        fileName={fileName}
         onAction={handleAction}
         mode={mode}
         onModeChange={setMode}
@@ -664,37 +677,71 @@ export default function App() {
         {/* Kept mounted while hidden in preview mode so the undo history survives. */}
         <div
           className="pane editor-pane"
-          style={editorWidth !== null ? { width: `${editorWidth}px` } : undefined}
+          style={mode === "split" ? { flex: `0 0 ${split}%` } : undefined}
         >
-          <Editor
-            key={docId}
-            initialDoc={markdown}
-            onChange={(next) => {
-              setMarkdown(next);
-              setDirty(true);
-            }}
-            onCursor={setCursor}
-            onScrollRatio={syncPreviewScroll}
-            onView={(view) => {
-              viewRef.current = view;
-            }}
-            onPasteImage={handlePasteImage}
-          />
+          {/* Mounted only once the launch file has been applied, so a file
+              opened at startup does not pay for a throwaway empty-editor
+              mount first (the remount below replaces it). */}
+          {startupDone && (
+            <Suspense fallback={<div className="preview-empty">Loading editor…</div>}>
+              <Editor
+                key={docId}
+                initialDoc={markdown}
+                onChange={(next) => {
+                  setMarkdown(next);
+                  setDirty(true);
+                }}
+                onCursor={setCursor}
+                onScrollRatio={syncPreviewScroll}
+                onView={(view) => {
+                  viewRef.current = view;
+                }}
+                onPasteImage={handlePasteImage}
+              />
+            </Suspense>
+          )}
         </div>
-        {mode === "split" && <div className="divider" onPointerDown={startResize} />}
+        {mode === "split" && (
+          <div
+            className="divider" role="separator" aria-orientation="vertical"
+            aria-label="Editor width" aria-valuenow={Math.round(split)}
+            aria-valuemin={25} aria-valuemax={75} tabIndex={0}
+            title="Drag to resize · Double-click to reset"
+            onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
+            onPointerMove={e => {
+              if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+              const rect = mainRef.current!.getBoundingClientRect();
+              setSplit(clampSplit(100 * (e.clientX - rect.left) / rect.width));
+            }}
+            onDoubleClick={() => setSplit(50)}
+            onKeyDown={e => {
+              if (e.key === "ArrowLeft") setSplit(clampSplit(split - 2));
+              else if (e.key === "ArrowRight") setSplit(clampSplit(split + 2));
+              else if (e.key === "Enter") setSplit(50);
+              else return;
+              e.preventDefault();
+            }}
+          />
+        )}
         {mode !== "edit" && (
           <div className="pane">
             <Preview ref={previewRef} html={html} />
+            {(!markdown || !renderer || previewError) && (
+              <div className="preview-empty">
+                <FileText size={34} strokeWidth={1.4} />
+                <strong>{previewError && markdown ? "Preview unavailable" : !markdown ? "Live preview" : "Loading preview…"}</strong>
+                {!markdown && <span>{mode === "preview" ? "Switch to Edit to start writing" : "Start typing or open a document with Ctrl+O"}</span>}
+              </div>
+            )}
           </div>
         )}
         {dragOver && (
           <div className="drop-hint">
-            Drop a <code>.mdex</code> file to open, or an image to embed
+            Drop a <code>.mdex</code> or <code>.md</code> file to open, or an image to embed
           </div>
         )}
       </div>
       <StatusBar
-        fileName={fileName}
         filePath={doc?.path ?? null}
         dirty={dirty}
         cursor={cursor}

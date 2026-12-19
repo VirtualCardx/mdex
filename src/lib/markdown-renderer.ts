@@ -15,31 +15,31 @@
 
 import DOMPurify from "dompurify";
 import MarkdownIt from "markdown-it";
-import hljs from "highlight.js";
-// The package ships its own types; this shim is a fallback for older versions.
-import mdKatex from "@vscode/markdown-it-katex";
 import { assetUrl } from "./markdown";
 
-// Code block theme (code panes stay dark in both UI themes) and KaTeX math
-// styles. They ship with this chunk, so they are in place before the first
-// rendered preview and never block the app's first paint.
-import "highlight.js/styles/github-dark.css";
-import "katex/dist/katex.min.css";
-// The same stylesheets as raw text, inlined into exported HTML files.
-import highlightCss from "highlight.js/styles/github-dark.css?raw";
-import katexCss from "katex/dist/katex.min.css?raw";
+let hljs: typeof import("highlight.js").default | undefined;
+let mathReady = false;
 
-/** Code-theme CSS for standalone HTML exports. */
-export const HIGHLIGHT_CSS = highlightCss;
-/** KaTeX CSS for standalone HTML exports (fonts are not bundled). */
-export const KATEX_CSS = katexCss;
+export async function enableFeatures(math: boolean, code: boolean) {
+  await Promise.all([
+    math && !mathReady && Promise.all([
+      import("@vscode/markdown-it-katex"), import("katex/dist/katex.min.css"),
+    ]).then(([plugin]) => {
+      if (!mathReady) md.use(plugin.default);
+      mathReady = true;
+    }),
+    code && !hljs && Promise.all([
+      import("highlight.js"), import("highlight.js/styles/github-dark.css"),
+    ]).then(([highlighter]) => { hljs = highlighter.default; }),
+  ]);
+}
 
 const md: MarkdownIt = new MarkdownIt({
   html: true,
   linkify: true,
   breaks: false,
   highlight(code: string, lang: string): string {
-    if (lang && hljs.getLanguage(lang)) {
+    if (lang && hljs?.getLanguage(lang)) {
       try {
         return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
       } catch {
@@ -49,8 +49,6 @@ const md: MarkdownIt = new MarkdownIt({
     return "";
   },
 });
-
-md.use(mdKatex);
 
 /**
  * Minimal GFM task-list support: markdown-it renders `[x]` as literal text

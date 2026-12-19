@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="tile" x2=".65" y2="1">
+      <stop stop-color="#194845"/>
+      <stop offset=".65" stop-color="#092e33"/>
+      <stop offset="1" stop-color="#071e28"/>
+    </linearGradient>
+    <linearGradient id="paper" x2=".35" y2="1">
+      <stop stop-color="#dbfff0"/>
+      <stop offset="1" stop-color="#60f1c6"/>
+    </linearGradient>
+    <linearGradient id="fold" x1=".15" y1=".35" x2=".82" y2=".65">
+      <stop stop-color="#17bea0"/>
+      <stop offset="1" stop-color="#04756f"/>
+    </linearGradient>
+    <linearGradient id="ribbon" x1=".5" y1="1" x2=".55" y2="0">
+      <stop stop-color="#5cf2bb"/>
+      <stop offset="1" stop-color="#e0ff72"/>
+    </linearGradient>
+    <linearGradient id="tail" x1=".5" y1=".25" x2=".5" y2="1">
+      <stop stop-color="#479a63"/>
+      <stop offset="1" stop-color="#c5fa65"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="126" height="126" rx="29" fill="url(#tile)" stroke="#366361" stroke-width="2"/>
+  <path fill="url(#tail)" d="M84 54 106 29V101L95 93 84 101Z"/>
+  <path fill="url(#fold)" d="M22 29H44L64 56 74 70 64 86Z"/>
+  <path fill="url(#paper)" d="M22 29 44 58.86V99H22Z"/>
+  <path fill="url(#ribbon)" d="M53 71 84 29H106L64 86Z"/>
+</svg>

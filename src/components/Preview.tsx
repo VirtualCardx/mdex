@@ -3,7 +3,7 @@
  * in-page anchors and asset images are handled natively.
  */
 
-import { forwardRef } from "react";
+import { forwardRef, memo } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 interface PreviewProps {
@@ -36,4 +36,4 @@ const Preview = forwardRef<HTMLDivElement, PreviewProps>(function Preview(
   );
 });
 
-export default Preview;
+export default memo(Preview);

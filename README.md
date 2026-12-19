@@ -88,8 +88,7 @@ pnpm tauri build      # build a release bundle (NSIS installer + exe)
 Useful extras:
 
 ```bash
-node scripts/make-icon.mjs   # regenerate src-tauri/app-icon.png
-pnpm tauri icon src-tauri/app-icon.png
+node scripts/make-icon.mjs   # rebuild the PNG and platform icons from src-tauri/app-icon.svg
 cargo test --manifest-path src-tauri/Cargo.toml   # format round-trip tests
 cargo test --manifest-path src-tauri/Cargo.toml --lib -- --ignored
                               # file-association registry round-trip (needs

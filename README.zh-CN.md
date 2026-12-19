@@ -79,8 +79,7 @@ pnpm tauri build      # 构建 release 产物（NSIS 安装包 + exe）
 其他常用命令：
 
 ```bash
-node scripts/make-icon.mjs   # 重新生成 src-tauri/app-icon.png
-pnpm tauri icon src-tauri/app-icon.png
+node scripts/make-icon.mjs   # 从 src-tauri/app-icon.svg 生成 PNG 原图和各平台图标
 cargo test --manifest-path src-tauri/Cargo.toml   # 格式往返测试
 cargo test --manifest-path src-tauri/Cargo.toml --lib -- --ignored
                               # 文件关联注册表往返测试（需要真实 HKCU

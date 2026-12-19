@@ -7,13 +7,14 @@
  */
 
 import { useEffect, useRef } from "react";
-import { EditorView, keymap, highlightActiveLine, highlightActiveLineGutter } from "@codemirror/view";
+import { EditorView, keymap, placeholder, highlightActiveLine, highlightActiveLineGutter } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { search, searchKeymap } from "@codemirror/search";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
+import { runFormatAction } from "../lib/actions";
 import type { CursorInfo } from "../lib/types";
 
 export interface EditorProps {
@@ -187,8 +188,13 @@ export default function Editor(props: EditorProps) {
       parent: hostRef.current,
       extensions: [
         history(),
+        placeholder("Start writing in Markdown…"),
         search({ top: true }),
-        keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+        keymap.of([
+          { key: "Mod-b", run: view => runFormatAction(view, "bold") },
+          { key: "Mod-i", run: view => runFormatAction(view, "italic") },
+          ...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab,
+        ]),
         markdown({ base: markdownLanguage, codeLanguages: languages }),
         EditorView.lineWrapping,
         editorTheme,
@@ -251,9 +257,10 @@ export default function Editor(props: EditorProps) {
     };
     view.scrollDOM.addEventListener("scroll", onScroll);
 
-    requestAnimationFrame(() => view.focus());
+    const focusFrame = requestAnimationFrame(() => view.focus());
 
     return () => {
+      cancelAnimationFrame(focusFrame);
       view.scrollDOM.removeEventListener("scroll", onScroll);
       viewRef.current = null;
       callbacks.current.onView(null);
